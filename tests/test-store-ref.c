@@ -550,6 +550,36 @@ static void test_ref_to_relative_id_is_not_resolved(void **state)
     assert_int_equal(validate_text(schema, "\"a\""), JDAC_ERR_JSON_NOT_FOUND);
 }
 
+// Validation does not print the store node table to stdout.
+static void test_store_no_node_table_on_stdout(void **state)
+{
+    (void)state;
+    FILE *capture = tmpfile();
+    assert_non_null(capture);
+    fflush(stdout);
+    int saved_stdout = dup(STDOUT_FILENO);
+    assert_true(saved_stdout >= 0);
+    assert_true(dup2(fileno(capture), STDOUT_FILENO) >= 0);
+
+    int err = validate_text("{\"$id\":\"x://h/root.json\",\"$anchor\":\"marker\","
+                            "\"$ref\":\"x://h/other.json\"}",
+                            "1");
+
+    fflush(stdout);
+    dup2(saved_stdout, STDOUT_FILENO);
+    close(saved_stdout);
+
+    char out[4096] = "";
+    rewind(capture);
+    size_t n = fread(out, 1, sizeof(out) - 1, capture);
+    out[n] = '\0';
+    fclose(capture);
+
+    assert_int_equal(err, JDAC_ERR_JSON_NOT_FOUND); // no localpath, so no file is loaded
+    assert_null(strstr(out, "JSONPtr"));
+    assert_null(strstr(out, "marker"));
+}
+
 int main(void)
 {
     // clang-format off
@@ -578,6 +608,7 @@ int main(void)
         cmocka_unit_test(test_ref_to_root_id_cycle),
         cmocka_unit_test(test_ref_to_root_id_fragment),
         cmocka_unit_test(test_ref_to_relative_id_is_not_resolved),
+        cmocka_unit_test(test_store_no_node_table_on_stdout),
     };
     // clang-format on
 
