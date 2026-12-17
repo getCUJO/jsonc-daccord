@@ -195,6 +195,97 @@ static void test_store_nested_path_length(void **state)
     assert_int_equal(validate_nested_path_of_length(300), JDAC_ERR_SCHEMA_ERROR);
 }
 
+// A $ref cycle ends with a schema error.
+static void test_ref_cycle(void **state)
+{
+    (void)state;
+    assert_int_equal(validate_text("{\"$ref\":\"#/\"}", "1"), JDAC_ERR_SCHEMA_ERROR);
+    assert_int_equal(validate_text("{\"$defs\":{\"a\":{\"$ref\":\"#/$defs/b\"},"
+                                   "\"b\":{\"$ref\":\"#/$defs/a\"}},"
+                                   "\"$ref\":\"#/$defs/a\"}",
+                                   "1"),
+                     JDAC_ERR_SCHEMA_ERROR);
+}
+
+// A schema in which the root $ref follows a chain of n $refs: d0 -> d1 -> ... ->
+// d(n-1), which is {}.
+static int validate_ref_chain(int n)
+{
+    char schema[8192] = "{\"$defs\":{";
+    size_t len = strlen(schema);
+    for (int i = 0; i < n - 1; i++) {
+        len += (size_t)snprintf(schema + len, sizeof(schema) - len,
+                                "\"d%d\":{\"$ref\":\"#/$defs/d%d\"},", i, i + 1);
+    }
+    len += (size_t)snprintf(schema + len, sizeof(schema) - len,
+                            "\"d%d\":{}},\"$ref\":\"#/$defs/d0\"}", n - 1);
+    assert_true(len < sizeof(schema));
+    return validate_text(schema, "{}");
+}
+
+// One validation follows at most JDAC_REF_MAX_DEPTH (64) $refs in a row.
+static void test_ref_chain_length(void **state)
+{
+    (void)state;
+    assert_int_equal(validate_ref_chain(1), JDAC_ERR_VALID);
+    assert_int_equal(validate_ref_chain(63), JDAC_ERR_VALID);
+    assert_int_equal(validate_ref_chain(64), JDAC_ERR_VALID);
+    assert_int_equal(validate_ref_chain(65), JDAC_ERR_SCHEMA_ERROR);
+    assert_int_equal(validate_ref_chain(200), JDAC_ERR_SCHEMA_ERROR);
+}
+
+// A $ref that points to itself, directly or from inside a property.
+static void test_ref_cycle_variants(void **state)
+{
+    (void)state;
+    assert_int_equal(validate_text("{\"$defs\":{\"a\":{\"$ref\":\"#/$defs/a\"}},"
+                                   "\"$ref\":\"#/$defs/a\"}",
+                                   "1"),
+                     JDAC_ERR_SCHEMA_ERROR);
+    // the error is reported as invalid, because it is in a property
+    assert_int_equal(
+        validate_text("{\"properties\":{\"v\":{\"$ref\":\"#/properties/v\"}}}", "{\"v\":1}"),
+        JDAC_ERR_INVALID);
+}
+
+// Build {"c":{"c":...}} with depth levels, and leaf as the innermost value.
+static json_object *nested_instance(int depth, json_object *leaf)
+{
+    json_object *jobj = leaf;
+    for (int i = 0; i < depth; i++) {
+        json_object *parent = json_object_new_object();
+        json_object_object_add(parent, "c", jobj);
+        jobj = parent;
+    }
+    return jobj;
+}
+
+// A recursive schema follows one $ref for each level of the instance.
+static void test_ref_recursive_schema(void **state)
+{
+    (void)state;
+    json_object *schema =
+        json_tokener_parse("{\"type\":\"object\",\"properties\":{\"c\":{\"$ref\":\"#/\"}}}");
+    assert_non_null(schema);
+
+    json_object *jobj = nested_instance(63, json_object_new_object());
+    assert_int_equal(jdac_validate(jobj, schema), JDAC_ERR_VALID);
+    json_object_put(jobj);
+
+    jobj = nested_instance(63, json_object_new_int(1));
+    assert_int_equal(jdac_validate(jobj, schema), JDAC_ERR_INVALID);
+    json_object_put(jobj);
+
+    // Deeper than JDAC_REF_MAX_DEPTH (64): validation fails. The result is
+    // JDAC_ERR_INVALID, not JDAC_ERR_SCHEMA_ERROR, because
+    // _jdac_check_properties() reports any error in a property as invalid.
+    jobj = nested_instance(65, json_object_new_object());
+    assert_int_equal(jdac_validate(jobj, schema), JDAC_ERR_INVALID);
+    json_object_put(jobj);
+
+    json_object_put(schema);
+}
+
 int main(void)
 {
     // clang-format off
@@ -208,6 +299,10 @@ int main(void)
         cmocka_unit_test(test_store_ref_still_resolves),
         cmocka_unit_test(test_store_non_string_anchor_is_not_an_identifier),
         cmocka_unit_test(test_store_nested_path_length),
+        cmocka_unit_test(test_ref_cycle),
+        cmocka_unit_test(test_ref_chain_length),
+        cmocka_unit_test(test_ref_cycle_variants),
+        cmocka_unit_test(test_ref_recursive_schema),
     };
     // clang-format on
 
