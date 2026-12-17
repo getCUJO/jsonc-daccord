@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
 
 #include <json-c/json.h>
 #include "../include/jsoncdaccord.h"
@@ -286,6 +288,268 @@ static void test_ref_recursive_schema(void **state)
     json_object_put(schema);
 }
 
+// Folder layout for the $ref file tests, under the test working directory:
+//   <dir>/inside/s.json     {"type":"string"}
+//   <dir>/inside/a..json    {"type":"string"}  (".." in a name, not a segment)
+//   <dir>/outside.json      {"type":"string"}  (outside localpath)
+struct ref_files {
+    char dir[64];
+    char inside[128];
+};
+
+static void write_file(const char *dir, const char *name, const char *text)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "w");
+    assert_non_null(f);
+    fputs(text, f);
+    fclose(f);
+}
+
+static void remove_file(const char *dir, const char *name)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    unlink(path);
+}
+
+static void ref_files_create(struct ref_files *rf)
+{
+    snprintf(rf->dir, sizeof(rf->dir), "reftest-XXXXXX");
+    assert_non_null(mkdtemp(rf->dir));
+    snprintf(rf->inside, sizeof(rf->inside), "%s/inside", rf->dir);
+    assert_int_equal(mkdir(rf->inside, 0700), 0);
+    write_file(rf->inside, "s.json", "{\"type\":\"string\"}");
+    write_file(rf->inside, "a..json", "{\"type\":\"string\"}");
+    write_file(rf->dir, "outside.json", "{\"type\":\"string\"}");
+}
+
+static void ref_files_remove(struct ref_files *rf)
+{
+    remove_file(rf->inside, "s.json");
+    remove_file(rf->inside, "a..json");
+    remove_file(rf->dir, "outside.json");
+    rmdir(rf->inside);
+    rmdir(rf->dir);
+    jdac_ref_set_localpath(NULL);
+}
+
+// Validate instance_text against {"$ref":"x://h/<path>"}.
+static int validate_ref_to(const char *path, const char *instance_text)
+{
+    char schema[1024];
+    snprintf(schema, sizeof(schema), "{\"$ref\":\"x://h/%s\"}", path);
+    return validate_text(schema, instance_text);
+}
+
+// Without a localpath, a $ref does not load files.
+static void test_ref_file_needs_localpath(void **state)
+{
+    (void)state;
+    struct ref_files rf;
+    ref_files_create(&rf);
+    jdac_ref_set_localpath(NULL);
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/inside/s.json", rf.dir);
+    assert_int_equal(validate_ref_to(path, "1"), JDAC_ERR_JSON_NOT_FOUND);
+    assert_int_equal(validate_ref_to(path, "\"a\""), JDAC_ERR_JSON_NOT_FOUND);
+
+    ref_files_remove(&rf);
+}
+
+// A $ref to a file gives the same result with or without a root $id.
+static void test_ref_file_with_root_id(void **state)
+{
+    (void)state;
+    struct ref_files rf;
+    ref_files_create(&rf);
+    const char *schema = "{\"$id\":\"x://h/root.json\",\"$ref\":\"x://h/s.json\"}";
+
+    jdac_ref_set_localpath(NULL);
+    assert_int_equal(validate_text(schema, "1"), JDAC_ERR_JSON_NOT_FOUND);
+
+    char localpath[160];
+    snprintf(localpath, sizeof(localpath), "%s/", rf.inside);
+    assert_int_equal(jdac_ref_set_localpath(localpath), JDAC_ERR_VALID);
+    assert_int_equal(validate_text(schema, "\"a\""), JDAC_ERR_VALID);
+    assert_int_equal(validate_text(schema, "1"), JDAC_ERR_INVALID);
+
+    ref_files_remove(&rf);
+}
+
+// A $ref to the path of the root $id still means the root schema.
+static void test_ref_to_root_id_path(void **state)
+{
+    (void)state;
+    const char *schema = "{\"$id\":\"x://h/root.json\",\"type\":\"object\","
+                         "\"properties\":{\"c\":{\"$ref\":\"y://other/root.json\"}}}";
+    assert_int_equal(validate_text(schema, "{\"c\":{\"c\":{}}}"), JDAC_ERR_VALID);
+    assert_int_equal(validate_text(schema, "{\"c\":{\"c\":1}}"), JDAC_ERR_INVALID);
+}
+
+static void test_ref_file_inside_localpath(void **state)
+{
+    (void)state;
+    struct ref_files rf;
+    ref_files_create(&rf);
+    char localpath[160];
+    snprintf(localpath, sizeof(localpath), "%s/", rf.inside);
+    assert_int_equal(jdac_ref_set_localpath(localpath), JDAC_ERR_VALID);
+
+    assert_int_equal(validate_ref_to("s.json", "\"a\""), JDAC_ERR_VALID);
+    assert_int_equal(validate_ref_to("s.json", "1"), JDAC_ERR_INVALID);
+    assert_int_equal(validate_ref_to("a..json", "1"), JDAC_ERR_INVALID);
+    assert_int_equal(validate_ref_to("missing.json", "1"), JDAC_ERR_JSON_NOT_FOUND);
+
+    ref_files_remove(&rf);
+}
+
+static void test_ref_file_dotdot(void **state)
+{
+    (void)state;
+    struct ref_files rf;
+    ref_files_create(&rf);
+    char localpath[160];
+    snprintf(localpath, sizeof(localpath), "%s/", rf.inside);
+    assert_int_equal(jdac_ref_set_localpath(localpath), JDAC_ERR_VALID);
+
+    assert_int_equal(validate_ref_to("../outside.json", "1"), JDAC_ERR_SCHEMA_ERROR);
+    assert_int_equal(validate_ref_to("x/../s.json", "1"), JDAC_ERR_SCHEMA_ERROR);
+    assert_int_equal(validate_ref_to("..", "1"), JDAC_ERR_SCHEMA_ERROR);
+
+    ref_files_remove(&rf);
+}
+
+static void test_ref_set_localpath_length(void **state)
+{
+    (void)state;
+    struct ref_files rf;
+    ref_files_create(&rf);
+    char localpath[160];
+    snprintf(localpath, sizeof(localpath), "%s/", rf.inside);
+    assert_int_equal(jdac_ref_set_localpath(localpath), JDAC_ERR_VALID);
+
+    // too long: the call fails and the old localpath stays
+    char *longpath = repeat('p', 300);
+    assert_int_equal(jdac_ref_set_localpath(longpath), JDAC_ERR_WRONG_ARGS);
+    free(longpath);
+    assert_int_equal(validate_ref_to("s.json", "1"), JDAC_ERR_INVALID);
+
+    longpath = repeat('p', 255);
+    assert_int_equal(jdac_ref_set_localpath(longpath), JDAC_ERR_VALID);
+    free(longpath);
+
+    // "" turns file loading off
+    assert_int_equal(jdac_ref_set_localpath(""), JDAC_ERR_VALID);
+    assert_int_equal(validate_ref_to("s.json", "1"), JDAC_ERR_JSON_NOT_FOUND);
+
+    ref_files_remove(&rf);
+}
+
+// The file path is "<localpath>.<path of the $ref>", and it must be shorter than
+// 512 chars. A longer path is a schema error. A shorter one names a file that
+// does not exist.
+static void test_ref_file_path_length(void **state)
+{
+    (void)state;
+    struct ref_files rf;
+    ref_files_create(&rf);
+    char localpath[160];
+    snprintf(localpath, sizeof(localpath), "%s/", rf.inside);
+    assert_int_equal(jdac_ref_set_localpath(localpath), JDAC_ERR_VALID);
+
+    // the path of the $ref has "/" in front of the name, and there is a "."
+    size_t max_name = 511 - strlen(localpath) - 2;
+    char *name = repeat('n', max_name);
+    assert_int_equal(validate_ref_to(name, "1"), JDAC_ERR_JSON_NOT_FOUND);
+    free(name);
+    name = repeat('n', max_name + 1);
+    assert_int_equal(validate_ref_to(name, "1"), JDAC_ERR_SCHEMA_ERROR);
+    free(name);
+    name = repeat('n', 600);
+    assert_int_equal(validate_ref_to(name, "1"), JDAC_ERR_SCHEMA_ERROR);
+    free(name);
+
+    ref_files_remove(&rf);
+}
+
+// Only a segment that is exactly ".." is rejected.
+static void test_ref_file_path_segments(void **state)
+{
+    (void)state;
+    struct ref_files rf;
+    ref_files_create(&rf);
+    char localpath[160];
+    snprintf(localpath, sizeof(localpath), "%s/", rf.inside);
+    assert_int_equal(jdac_ref_set_localpath(localpath), JDAC_ERR_VALID);
+
+    assert_int_equal(validate_ref_to("./s.json", "\"a\""), JDAC_ERR_VALID);
+    assert_int_equal(validate_ref_to("/../outside.json", "1"), JDAC_ERR_SCHEMA_ERROR);
+    assert_int_equal(validate_ref_to("x/..", "1"), JDAC_ERR_SCHEMA_ERROR);
+    assert_int_equal(validate_ref_to("x/../../outside.json", "1"), JDAC_ERR_SCHEMA_ERROR);
+    assert_int_equal(validate_ref_to("..a/s.json", "1"), JDAC_ERR_JSON_NOT_FOUND);
+    assert_int_equal(validate_ref_to(".../s.json", "1"), JDAC_ERR_JSON_NOT_FOUND);
+
+    ref_files_remove(&rf);
+}
+
+// A root $ref to the root $id is a cycle.
+static void test_ref_to_root_id_cycle(void **state)
+{
+    (void)state;
+    const char *schema = "{\"$id\":\"x://h/root.json\",\"$ref\":\"x://h/root.json\"}";
+    assert_int_equal(validate_text(schema, "1"), JDAC_ERR_SCHEMA_ERROR);
+}
+
+// A $ref to the root $id with a fragment points into the root schema. It does
+// not name a file, so it works without a localpath.
+static void test_ref_to_root_id_fragment(void **state)
+{
+    (void)state;
+    jdac_ref_set_localpath(NULL);
+
+    const char *top = "{\"$id\":\"https://ex.com/a.json\","
+                      "\"$defs\":{\"x\":{\"type\":\"integer\"}},"
+                      "\"$ref\":\"https://ex.com/a.json#/$defs/x\"}";
+    assert_int_equal(validate_text(top, "1"), JDAC_ERR_VALID);
+    assert_int_equal(validate_text(top, "\"s\""), JDAC_ERR_INVALID);
+
+    const char *prop = "{\"$id\":\"https://ex.com/a.json\","
+                       "\"$defs\":{\"x\":{\"type\":\"integer\"}},"
+                       "\"properties\":{\"v\":{\"$ref\":\"https://ex.com/a.json#/$defs/x\"}}}";
+    assert_int_equal(validate_text(prop, "{\"v\":1}"), JDAC_ERR_VALID);
+    assert_int_equal(validate_text(prop, "{\"v\":\"s\"}"), JDAC_ERR_INVALID);
+
+    // "#" alone is the root schema
+    const char *root = "{\"$id\":\"https://ex.com/a.json\",\"type\":\"object\","
+                       "\"properties\":{\"c\":{\"$ref\":\"https://ex.com/a.json#\"}}}";
+    assert_int_equal(validate_text(root, "{\"c\":{\"c\":{}}}"), JDAC_ERR_VALID);
+    assert_int_equal(validate_text(root, "{\"c\":{\"c\":1}}"), JDAC_ERR_INVALID);
+
+    // a pointer that is not in the store
+    const char *missing = "{\"$id\":\"https://ex.com/a.json\","
+                          "\"$ref\":\"https://ex.com/a.json#/$defs/missing\"}";
+    assert_int_equal(validate_text(missing, "1"), JDAC_ERR_JSON_NOT_FOUND);
+}
+
+// The store does not resolve a relative $id, so a $ref to a subschema below it
+// is treated as a file name. This is the JSON-Schema-Test-Suite case
+// "Location-independent identifier with base URI change in subschema". Before,
+// the $ref counted as valid, and now it fails.
+static void test_ref_to_relative_id_is_not_resolved(void **state)
+{
+    (void)state;
+    const char *schema = "{\"$id\":\"http://localhost:1234/root\","
+                         "\"$ref\":\"http://localhost:1234/nested.json#foo\","
+                         "\"$defs\":{\"A\":{\"$id\":\"nested.json\","
+                         "\"$defs\":{\"B\":{\"$anchor\":\"foo\",\"type\":\"integer\"}}}}}";
+    jdac_ref_set_localpath(NULL);
+    assert_int_equal(validate_text(schema, "1"), JDAC_ERR_JSON_NOT_FOUND);
+    assert_int_equal(validate_text(schema, "\"a\""), JDAC_ERR_JSON_NOT_FOUND);
+}
+
 int main(void)
 {
     // clang-format off
@@ -303,6 +567,17 @@ int main(void)
         cmocka_unit_test(test_ref_chain_length),
         cmocka_unit_test(test_ref_cycle_variants),
         cmocka_unit_test(test_ref_recursive_schema),
+        cmocka_unit_test(test_ref_file_needs_localpath),
+        cmocka_unit_test(test_ref_file_with_root_id),
+        cmocka_unit_test(test_ref_to_root_id_path),
+        cmocka_unit_test(test_ref_file_inside_localpath),
+        cmocka_unit_test(test_ref_file_dotdot),
+        cmocka_unit_test(test_ref_set_localpath_length),
+        cmocka_unit_test(test_ref_file_path_length),
+        cmocka_unit_test(test_ref_file_path_segments),
+        cmocka_unit_test(test_ref_to_root_id_cycle),
+        cmocka_unit_test(test_ref_to_root_id_fragment),
+        cmocka_unit_test(test_ref_to_relative_id_is_not_resolved),
     };
     // clang-format on
 
