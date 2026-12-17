@@ -4,7 +4,7 @@
 #include <json-c/json.h>
 
 typedef struct storage_node {
-    char JSONPtrURI[128];
+    char JSONPtrURI[256];
     char id[128];
     char anchor[32];
     char dynamicAnchor[32];
@@ -27,7 +27,7 @@ int _jdac_check_contains_and_minmaxcontains(json_object *jobj, json_object *jsch
 char *_jdac_download_schema(const char *url);
 const char *_jdac_download_resolve(const char *uri);
 
-int _jdac_store_traverse_json(storage_node **head, json_object *jschema, char *pathbuffer);
+int _jdac_store_traverse_json(storage_node **head, json_object *jschema, const char *pathbuffer);
 void _jdac_store_free(storage_node **head);
 void _jdac_store_print(storage_node *head);
 json_object *_jdac_store_resolve(storage_node *list, const char *uri);
