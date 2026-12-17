@@ -46,6 +46,11 @@ if (NOT JSONC_LIBRARY)
 message(FATAL_ERROR "libjson-c.so not found!")
 endif()
 
+# Set here, not in libjsoncdac/, so that the tests are built with ASAN too.
+if (JDAC_USE_ASAN)
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -static-libasan -fno-omit-frame-pointer")
+endif ()
+
 if (JDAC_STATIC_ANALYZER)
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fanalyzer")
 endif ()
