@@ -743,7 +743,11 @@ int _jdac_validate_instance(json_object *jobj, json_object *jschema, json_object
 int jdac_validate(json_object *jobj, json_object *jschema)
 {
 #ifdef JDAC_STORE
-    _jdac_store_traverse_json(&storagelist_head, jschema, NULL);
+    int store_err = _jdac_store_traverse_json(&storagelist_head, jschema, NULL);
+    if (store_err) {
+        _jdac_store_free(&storagelist_head);
+        return store_err;
+    }
     _jdac_store_print(storagelist_head);
 #endif
 
@@ -759,8 +763,9 @@ int jdac_validate(json_object *jobj, json_object *jschema)
 #ifdef JDAC_STORE
     _jdac_store_free(&storagelist_head);
 #endif
-    if (joutput)
+    if (joutput) {
         json_object_put(joutput);
+    }
     return err;
 }
 

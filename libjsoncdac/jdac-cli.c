@@ -58,7 +58,11 @@ int main(int argc, char *argv[])
             break;
 #ifdef JDAC_REF
         case 'l':
-            jdac_ref_set_localpath(optarg);
+            if (jdac_ref_set_localpath(optarg) != JDAC_ERR_VALID) {
+                printf("localpath is too long: %s\n", optarg);
+                freeall();
+                return JDAC_ERR_WRONG_ARGS;
+            }
             break;
 #endif
         case 'v':
