@@ -13,6 +13,28 @@ int jdac_ref_set_localpath(const char *_localpath)
     return JDAC_ERR_VALID;
 }
 
+// The most $ref levels that one validation follows at the same time, so that
+// a $ref cycle such as {"$ref":"#/"} ends with an error. A recursive schema
+// uses one level for each level of the instance, and json-c parses at most
+// 32 levels by default.
+#define JDAC_REF_MAX_DEPTH 64
+
+// Like the store list in validate.c, this is shared state: only one thread at
+// a time can validate.
+static int ref_depth = 0;
+
+static int _jdac_ref_validate(json_object *jobj, json_object *jschema, json_object *jref_node)
+{
+    if (ref_depth >= JDAC_REF_MAX_DEPTH) {
+        return JDAC_ERR_SCHEMA_ERROR;
+    }
+
+    ref_depth++;
+    int err = _jdac_validate_instance(jobj, jschema, jref_node);
+    ref_depth--;
+    return err;
+}
+
 const char *_jdac_uri_get_path(const char *uri)
 {
     const char *ptr = uri;
@@ -51,7 +73,7 @@ int _jdac_check_ref(json_object *jobj, json_object *jschema, storage_node *stora
     if (jschema_from_resolved_uri) {
         // printf("resolve schema: %s\n", json_object_get_string(jschema_from_resolved_uri));
         json_object *jref_node = _jdac_output_create_and_append_node(joutput_node, "$ref");
-        int err = _jdac_validate_instance(jobj, jschema_from_resolved_uri, jref_node);
+        int err = _jdac_ref_validate(jobj, jschema_from_resolved_uri, jref_node);
         _jdac_output_apply_result(jref_node, err);
         return err;
     }
@@ -78,7 +100,7 @@ int _jdac_check_ref(json_object *jobj, json_object *jschema, storage_node *stora
             _jdac_output_apply_result(jref_node, JDAC_ERR_JSON_NOT_FOUND);
             return JDAC_ERR_JSON_NOT_FOUND;
         }
-        int err = _jdac_validate_instance(jobj, jschemafromfile, jref_node);
+        int err = _jdac_ref_validate(jobj, jschemafromfile, jref_node);
         _jdac_output_apply_result(jref_node, err);
         json_object_put(jschemafromfile);
         return err;
@@ -94,12 +116,12 @@ int _jdac_check_ref(json_object *jobj, json_object *jschema, storage_node *stora
             _jdac_output_apply_result(jref_node, JDAC_ERR_JSON_NOT_FOUND);
             return JDAC_ERR_JSON_NOT_FOUND;
         }
-        int err = _jdac_validate_instance(jobj, jschemafromfile, jref_node);
+        int err = _jdac_ref_validate(jobj, jschemafromfile, jref_node);
         _jdac_output_apply_result(jref_node, err);
         json_object_put(jschemafromfile);
         return err;
     } else if (strcmp(path_ref, path_id) == 0) {
-        int err = _jdac_validate_instance(jobj, rootnode->json_schema_ptr, jref_node);
+        int err = _jdac_ref_validate(jobj, rootnode->json_schema_ptr, jref_node);
         _jdac_output_apply_result(jref_node, err);
         return err;
     }
