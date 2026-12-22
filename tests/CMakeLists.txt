@@ -54,6 +54,7 @@ target_compile_definitions(jdac_test PRIVATE ${jdacopts_all})
 addtest(test-flows.c     SOURCES "" LIBS jdac_test )
 addtest(test-validate.c  SOURCES "" LIBS jdac_test WRAPFUNCTIONS json_object_from_file )
 addtest(test-dependent.c SOURCES "" LIBS jdac_test )
+addtest(test-store-ref.c SOURCES "" LIBS jdac_test )
 
 # Test JSON Schema Test Suite
 if (JDAC_RUN_TEST_SUITE)

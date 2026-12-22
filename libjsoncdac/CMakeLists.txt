@@ -25,8 +25,8 @@ foreach(src ${OPTIONAL_ON_DEFAULT} ${OPTIONAL_OFF_DEFAULT})
   endif()
 endforeach()
 
-if (BUILD_REF AND NOT BUILD_STORE)
-  message(FATAL_ERROR "Can not have BUILD_REF without BUILD_STORE option")
+if (JDAC_BUILD_REF AND NOT JDAC_BUILD_STORE AND NOT JDAC_BUILD_ALL)
+  message(FATAL_ERROR "Can not have JDAC_BUILD_REF without JDAC_BUILD_STORE option")
 endif()
 
 if (JDAC_BUILD_ERROR_OUTPUT)
@@ -42,8 +42,7 @@ endif()
 
 set(EXTRA_LIBS ${EXTRA_LIBS} m ${JSONC_LIBRARY})
 if (JDAC_USE_ASAN)
-
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -static-libasan -fno-omit-frame-pointer")
+  # CMAKE_C_FLAGS gets -fsanitize=address in the top CMakeLists.txt
   set(EXTRA_LIBS ${EXTRA_LIBS} -fsanitize=address)
 endif ()
 
